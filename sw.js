@@ -6,7 +6,7 @@
 // 3) Guarda una copia de la app para que abra rápido aunque haya mala señal.
 //    Siempre intenta primero la versión de internet, así los cambios llegan solos.
 
-const VERSION = 2;
+const VERSION = 3;
 const CACHE_APP = 'app-v' + VERSION;
 const ARCHIVOS = ['./', './index.html', './manifest.webmanifest', './icono-192.png', './icono-512.png'];
 
@@ -97,27 +97,35 @@ self.addEventListener('message', ev => {
 
 const esperar = ms => new Promise(r => setTimeout(r, ms));
 
-// Si se corta la conexión reintenta (hasta 3 veces). Es seguro: el script
-// reconoce el id y no carga dos veces lo mismo.
+// Google a veces deja colgado un pedido (y el siguiente anda en 1 segundo).
+// Por eso se espera poco y se reintenta. Es seguro: el script reconoce el id
+// y no carga dos veces lo mismo.
+const ESPERA_MS = { ping: 20000, comando: 35000, leer: 100000 }; // por intento
+const INTENTOS = { ping: 3, comando: 4, leer: 2 };
+
 async function pedir(d) {
   const base = { id: d.id, accion: d.accion, texto: d.texto };
+  const espera = ESPERA_MS[d.accion] || 35000;
+  const intentos = INTENTOS[d.accion] || 3;
+  let error = 'red';
   let detalle = '';
-  for (let intento = 0; intento < 3; intento++) {
-    if (intento) await esperar(3000 * intento);
+  for (let intento = 0; intento < intentos; intento++) {
+    if (intento) await esperar(1000 * intento);
     const ctrl = new AbortController();
-    const corte = setTimeout(() => ctrl.abort(), 150000);
+    const corte = setTimeout(() => ctrl.abort(), espera);
     try {
       const resp = await fetch(d.url, { method: 'POST', body: d.cuerpo, signal: ctrl.signal });
       const cuerpo = await resp.text();
       return Object.assign(base, { estado: 'ok', cuerpo: cuerpo, t: Date.now() });
     } catch (e) {
-      if (e && e.name === 'AbortError') return Object.assign(base, { estado: 'error', error: 'tiempo', t: Date.now() });
-      detalle = String(e && e.message || e);
+      const corto = e && e.name === 'AbortError';
+      error = corto ? 'tiempo' : 'red';
+      detalle = corto ? 'sin respuesta en ' + Math.round(espera / 1000) + ' s, ' + intentos + ' intentos' : String(e && e.message || e);
     } finally {
       clearTimeout(corte);
     }
   }
-  return Object.assign(base, { estado: 'error', error: 'red', detalle: detalle, t: Date.now() });
+  return Object.assign(base, { estado: 'error', error: error, detalle: detalle, t: Date.now() });
 }
 
 // Guarda la respuesta (por si la app está cerrada) y avisa a la app si está abierta.

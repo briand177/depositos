@@ -214,7 +214,7 @@
   function interpretar(r) {
     if (r.estado !== 'ok') {
       throw new Error(r.error === 'tiempo'
-        ? 'El script tardó demasiado en responder.'
+        ? 'Google no respondió (' + (r.detalle || 'tardó demasiado') + '). Probá de nuevo en un rato.'
         : 'No se pudo conectar. Revisá internet, la URL (⚙️) y que la implementación tenga acceso "Cualquier persona".' +
           (r.detalle ? ' (' + r.detalle + ')' : ''));
     }
