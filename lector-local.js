@@ -390,11 +390,12 @@
     dudoso('fecha', lineaFecha);
 
     // --- Importe ---
-    var importe = null, lineaImporte = null, conEtiqueta = false;
+    var importe = null, lineaImporte = null, conEtiqueta = false, signoSeguro = false;
     function montoEn(l, permitirSinSigno) {
+      signoSeguro = false;
       if (!l || RE_NO_IMPORTE.test(l.u)) return null;
       var m = l.t.match(RE_MONTO) || l.u.match(RE_MONTO);
-      if (m) return aNumero(m[2]);
+      if (m) { signoSeguro = m[1] === '$' || m[1] === 'ARS'; return aNumero(m[2]); }
       if (permitirSinSigno) {
         var sinFecha = l.t.replace(/\d{1,2}[\/\-.]\d{1,2}[\/\-.]\d{2,4}/g, ' ');
         var m2 = sinFecha.match(RE_NUMERO);
@@ -411,8 +412,9 @@
     }
     for (i = 0; i < L.length && importe === null; i++) {
       v = montoEn(L[i], false);
-      if (v) { importe = v; lineaImporte = L[i]; }
+      if (v) { importe = v; lineaImporte = L[i]; conEtiqueta = signoSeguro; }
     }
+    // Sin etiqueta ("Importe", "Monto"…) ni un "$" claro, o con la línea mal leída: dudoso.
     if (importe !== null && !conEtiqueta) dudosos.push('importe');
     dudoso('importe', lineaImporte);
 
@@ -508,7 +510,9 @@
       importe: importe !== null ? formatoImporte(importe) : '',
       documento_origen: doc ? doc.d : '',
       nombre_origen: nombreOrigen,
-      nombre_destino: hayNombre ? 'Movil Carga' : otroNombre,
+      // Si no figura Movil Carga por ningún lado, se informa un destino "otro" para que la
+      // app avise que no es a Movil Carga, igual que con Gemini (queda el botón "Agregar igual").
+      nombre_destino: hayNombre ? 'Movil Carga' : (otroNombre || (esMovil ? '' : 'no figura Movil Carga ni su CUIT, CBU o cuenta')),
       cuit_destino: hayCuit ? EMPRESA.cuit : otroCuit,
       banco_destino: (hayCbu || (esMovil && /SANTANDER/.test(todo))) ? 'Santander' : (hayCuenta ? 'Patagonia' : ''),
       cbu_destino: hayCbu ? EMPRESA.cbu : '',

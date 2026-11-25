@@ -78,6 +78,7 @@
   .tarjeta .extra { margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--borde);
     font-size: 14px; font-style: normal; white-space: normal; color: var(--texto); }
   .tarjeta .extra.suave { color: var(--suave); }
+  .tarjeta button.chico.primario { background: var(--acento); }
   .tarjeta img { display: block; max-width: 100%; max-height: 240px; margin-top: 10px;
     border-radius: 6px; cursor: zoom-in; }
   .tarjeta img.grande { max-height: none; cursor: zoom-out; }
@@ -245,7 +246,7 @@
     }
     if (r.accion === 'comando') mostrarComando(mostrar('', 'ok'), res);
     else if (r.accion === 'leer') mostrarLectura(mostrar('', 'ok'), res);
-    else if (r.accion === 'armar') mostrarLectura(mostrar('', 'ok'), res, { local: true });
+    // ('armar' no se muestra: es la vista previa de la lectura rápida y llega también la de Gemini.)
   }
 
   function revisarResultados() {
@@ -511,19 +512,33 @@
 
   function seg(ms) { return (ms / 1000).toFixed(1).replace('.', ',') + ' s'; }
 
-  // op.local: la leyó el teléfono (sin Gemini). op.motivo: por qué no se usó Gemini.
+  function htmlAvisos(avisos) {
+    if (!avisos.length) return '';
+    return '<ul>' + avisos.map(function (a) {
+      return '<li class="' + (a.nivel === 'aviso' ? 'a' : 'i') + '">' +
+        (a.nivel === 'aviso' ? '⚠️ ' : 'ℹ️ ') + escapar(a.texto) + '</li>';
+    }).join('') + '</ul>';
+  }
+
+  // Avisos de la lectura, con los de la lectura rápida adelante.
+  function avisosDe(r, op) {
+    var avisos = (r.avisos || []).slice();
+    if (op.local) {
+      if (op.motivo) avisos.unshift({ nivel: 'aviso', texto: 'Gemini no pudo: ' + op.motivo });
+      avisos.unshift({ nivel: 'aviso', texto: 'Sin Gemini' + (op.ms ? ' (' + seg(op.ms) + ')' : '') +
+        ': revisá importe, fecha y DNI contra la imagen.' });
+    }
+    return avisos;
+  }
+
+  // op.local: es la lectura rápida (sin Gemini). op.motivo: por qué no se usó Gemini.
   // Devuelve true si agregó la línea al recuadro.
   function mostrarLectura(tarjeta, r, op) {
     op = op || {};
     if (!r.ok) { actualizar(tarjeta, '❌ ' + formatear(r.error), 'mal'); return false; }
-    var avisos = (r.avisos || []).slice();
-    if (op.local) {
-      if (op.motivo) avisos.unshift({ nivel: 'aviso', texto: 'Gemini no pudo: ' + op.motivo });
-      avisos.unshift({ nivel: 'aviso', texto: 'Lo leyó el teléfono, sin Gemini' +
-        (op.ms ? ' (' + seg(op.ms) + ')' : '') + ': revisá importe, fecha y DNI contra la foto.' });
-    }
     if (r.otraEmpresa) {
       actualizar(tarjeta, '🚫 <b>No es a Movil Carga: no lo agregué.</b>' +
+        (op.local ? ' <i>(lectura rápida, sin Gemini)</i>' : '') +
         '<div class="linea">Pagado a: ' + escapar(r.destino || '?') + '</div>' +
         '<div class="linea">' + escapar(r.linea) + '</div>', 'mal');
       var b = boton('Agregar igual', function () { agregarLinea(r.linea); b.disabled = true; b.textContent = 'Agregada al recuadro'; });
@@ -531,24 +546,19 @@
       return false;
     }
     agregarLinea(r.linea);
+    var avisos = avisosDe(r, op);
     var hayAvisos = avisos.some(function (a) { return a.nivel === 'aviso'; });
-    var titulo = op.local ? '📱 <b>Lectura rápida — revisá antes de cargar</b>'
+    var titulo = op.local ? '⚡ <b>Lectura rápida (sin Gemini) — revisá antes de cargar</b>'
       : hayAvisos ? '⚠️ <b>Revisá antes de cargar</b>' : '📄 <b>Leído — revisá y cargá</b>';
-    var html = titulo + '<div class="linea">' + escapar(r.linea) + '</div>';
-    if (avisos.length) {
-      html += '<ul>' + avisos.map(function (a) {
-        return '<li class="' + (a.nivel === 'aviso' ? 'a' : 'i') + '">' +
-          (a.nivel === 'aviso' ? '⚠️ ' : 'ℹ️ ') + escapar(a.texto) + '</li>';
-      }).join('') + '</ul>';
-    }
-    actualizar(tarjeta, html, hayAvisos ? 'aviso' : 'ok');
+    actualizar(tarjeta, titulo + '<div class="linea">' + escapar(r.linea) + '</div>' + htmlAvisos(avisos),
+      hayAvisos ? 'aviso' : 'ok');
     return true;
   }
 
-  // ---------- Lectura rápida en el teléfono (lector-local.js) ----------
-  // Corre al mismo tiempo que Gemini. Si Gemini falla (saturado, sin cupo, sin respuesta),
-  // se usa esta. Si termina antes, se puede usar sin esperar. Cuando leen los dos, la
-  // comparación se guarda en la pestaña LECTURAS para ir ajustando las reglas.
+  // ---------- Lectura rápida (lector-local.js, corre en el propio dispositivo) ----------
+  // Corre al mismo tiempo que Gemini. Apenas termina, se arma la línea y se muestra con un
+  // botón para usarla sin esperar. Si Gemini falla (saturado, sin cupo, sin respuesta), se usa
+  // sola. Cuando leen los dos, la comparación se guarda en la pestaña LECTURAS.
   function leerRapido(f) {
     if (!window.LectorLocal) return Promise.resolve(null);
     return window.LectorLocal.leer(f).catch(function (e) {
@@ -557,18 +567,22 @@
     });
   }
 
-  // Arma la línea con lo que leyó el teléfono. Devuelve la línea agregada (o null).
-  function usarLocal(tarjeta, loc, motivo) {
-    actualizar(tarjeta, '⏳ Armando la línea con la lectura rápida…', 'cargando');
+  // Pide al script que arme la línea (completa cliente con el historial). Nunca falla: devuelve {ok:false} si algo sale mal.
+  function armarLocal(loc) {
     return api({ accion: 'armar', extraido: loc.extraido }).then(function (r) {
       if (!r.ok && /acci[oó]n desconocida/i.test(r.error || '')) {
-        r.error = 'Para usar la lectura rápida hay que pegar el App.js nuevo en Apps Script y redesplegar como versión nueva.' +
-          (motivo ? '\n\nGemini: ' + motivo : '');
+        r.error = 'Para usar la lectura rápida hay que pegar el App.js nuevo en Apps Script y redesplegar como versión nueva.';
       }
+      return r;
+    }, function (err) { return { ok: false, error: err.message || String(err), red: true }; });
+  }
+
+  // Usa la lectura rápida en la tarjeta. Devuelve la línea agregada (o null).
+  function usarLocal(tarjeta, loc, motivo, previa) {
+    if (!previa) actualizar(tarjeta, '⏳ Armando la línea con la lectura rápida…', 'cargando');
+    return (previa || armarLocal(loc)).then(function (r) {
+      if (!r.ok && motivo) r = { ok: false, error: r.error + '\n\nGemini: ' + motivo };
       return mostrarLectura(tarjeta, r, { local: true, motivo: motivo, ms: loc.ms }) ? r.linea : null;
-    }, function (err) {
-      actualizar(tarjeta, '❌ ' + formatear((motivo ? 'Gemini: ' + motivo + '\n' : '') + err.message), 'mal');
-      return null;
     });
   }
 
@@ -580,6 +594,26 @@
     div.innerHTML = html;
     tarjeta.appendChild(div);
     return div;
+  }
+
+  // Mientras Gemini lee: la línea de la lectura rápida, para revisarla y usarla ya.
+  function mostrarPrevia(tarjeta, r, loc, usar) {
+    var div;
+    if (r.ok) {
+      var avisos = avisosDe(r, { local: true, ms: loc.ms }).slice(1);
+      if (r.otraEmpresa) avisos.unshift({ nivel: 'aviso', texto: 'No es a Movil Carga (pagado a ' + (r.destino || '?') + ').' });
+      div = notaEnTarjeta(tarjeta, '⚡ <b>Lectura rápida</b> (sin Gemini, ' + seg(loc.ms) + '):' +
+        '<div class="linea">' + escapar(r.linea) + '</div>' + htmlAvisos(avisos));
+    } else {
+      div = notaEnTarjeta(tarjeta, '⚡ Lectura rápida (' + seg(loc.ms) + '): ' +
+        escapar(window.LectorLocal.resumen(loc.extraido)) + '<br><i>' + escapar(r.error) + '</i><br>');
+    }
+    var b = boton(r.ok && !r.otraEmpresa ? 'Usar esta línea' : 'Usar sin esperar a Gemini', function () {
+      b.disabled = true;
+      usar(r.ok ? r : null);
+    });
+    if (r.ok && !r.otraEmpresa) b.className += ' primario';
+    div.appendChild(b);
   }
 
   // Ya se agregó la línea de la lectura rápida: se muestra qué dijo Gemini después.
@@ -616,22 +650,23 @@
   function leerUno(f) {
     var pendiente = mostrar('⏳ Leyendo ' + (esPdf(f) ? 'PDF' : 'comprobante') + '…', 'cargando');
     var vista = null;
-    var est = { fin: false, usoLocal: null };
+    var est = { fin: false, usoLocal: null, previa: null };
     var local = leerRapido(f);
 
-    // Si el teléfono termina antes que Gemini, se ofrece usar su lectura sin esperar.
+    // Apenas termina la lectura rápida se arma la línea y se ofrece usarla sin esperar a Gemini.
     local.then(function (loc) {
       if (est.fin || est.usoLocal || !loc || !loc.util) return;
-      var div = notaEnTarjeta(pendiente, '📱 Lectura rápida (' + seg(loc.ms) + '): ' +
-        escapar(window.LectorLocal.resumen(loc.extraido)) + '<br>');
-      var b = boton('Usar sin esperar a Gemini', function () {
-        b.disabled = true;
-        est.usoLocal = usarLocal(pendiente, loc, null).then(function (linea) {
-          if (linea && !est.fin) notaEnTarjeta(pendiente, '⏳ Gemini sigue leyendo para comparar…', true);
-          return linea;
+      est.previa = armarLocal(loc);
+      return est.previa.then(function (r) {
+        if (est.fin || est.usoLocal) return;
+        actualizar(pendiente, '⏳ Gemini sigue leyendo…', 'cargando');
+        mostrarPrevia(pendiente, r, loc, function (armada) {
+          est.usoLocal = usarLocal(pendiente, loc, null, armada ? Promise.resolve(armada) : null).then(function (linea) {
+            if (linea && !est.fin) notaEnTarjeta(pendiente, '⏳ Gemini sigue leyendo para comparar…', true);
+            return linea;
+          });
         });
       });
-      div.appendChild(b);
     });
 
     var gemini = preparar(f).then(function (p) {
@@ -644,17 +679,29 @@
       if (est.usoLocal) {
         return est.usoLocal.then(function (lineaLocal) { compararConGemini(pendiente, lineaLocal, r); });
       }
-      if (r.ok || /no parece un comprobante/i.test(r.error || '')) { mostrarLectura(pendiente, r); return; }
-      // Gemini falló: se usa la lectura del teléfono.
+      if (r.ok || /no parece un comprobante/i.test(r.error || '')) {
+        mostrarLectura(pendiente, r);
+        // Para ir viendo qué tan bien anda la lectura rápida.
+        if (r.ok && est.previa) {
+          return est.previa.then(function (r2) {
+            if (!r2.ok) return;
+            notaEnTarjeta(pendiente, r2.linea === r.linea ? '✓ La lectura rápida había dado lo mismo.'
+              : 'La lectura rápida había dado:<div class="linea">' + escapar(r2.linea) + '</div>', true);
+          });
+        }
+        return;
+      }
+      // Gemini falló: se usa la lectura rápida.
       if (!window.LectorLocal) { mostrarLectura(pendiente, r); return; }
-      actualizar(pendiente, '⏳ Gemini no pudo. Probando con la lectura rápida del teléfono…', 'cargando');
+      if (!est.previa) actualizar(pendiente, '⏳ Gemini no pudo. Probando con la lectura rápida…', 'cargando');
       return local.then(function (loc) {
         if (!loc || !loc.util) {
           actualizar(pendiente, '❌ ' + formatear(r.error) +
-            '\n<i>La lectura rápida del teléfono tampoco pudo leerlo.</i>', 'mal');
+            '\n<i>La lectura rápida tampoco pudo leerlo.</i>', 'mal');
           return;
         }
-        return usarLocal(pendiente, loc, r.error);
+        var previa = est.previa && est.previa.then(function (r2) { return r2.red ? armarLocal(loc) : r2; });
+        return usarLocal(pendiente, loc, r.error, previa);
       });
     }).then(function () {
       return Promise.all([local, gemini]).then(function (x) { registrarComparacion(x[0], x[1]); });
