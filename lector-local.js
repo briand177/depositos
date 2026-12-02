@@ -22,6 +22,12 @@
     cbu: '0720042720000001553972',
     cuenta: '100577417'
   };
+  // Datos de Recargamania SRL (RV, Banco Macro): los mismos que EMPRESA_RV en RV.js.
+  var EMPRESA_RV = {
+    nombre: /RECARGA\s*-?\s*MAN[I1L]A/,
+    cuit: '30716900904',
+    cbu: '2850302630094203589511'
+  };
 
   // ---------- Carga de librerías ----------
   var scripts = {};
@@ -367,6 +373,13 @@
     var hayCbu = L.some(function (l) { return l.d.length >= 22 && parecidas(l.d, EMPRESA.cbu, 2); });
     var hayCuenta = L.some(function (l) { return l.d.indexOf(EMPRESA.cuenta) !== -1; });
 
+    // --- Recargamania (RV) ---
+    var hayNombreRV = EMPRESA_RV.nombre.test(todo);
+    var hayCuitRV = L.some(function (l) { return l.d.indexOf(EMPRESA_RV.cuit.slice(0, 10)) !== -1; });
+    var hayCbuRV = L.some(function (l) { return l.d.length >= 22 && parecidas(l.d, EMPRESA_RV.cbu, 2); });
+    var esRV = hayNombreRV || hayCuitRV || hayCbuRV;
+    var esMacro = /\bMACRO\b/.test(todo);
+
     // --- Tipo ---
     var tipo = 'otro';
     if ((/DEPOSIT/.test(todo) && /EFECTIVO|CAJERO|\bATM\b|TERMINAL|BUZON/.test(todo)) && !/TRANSFERENCIA/.test(todo)) {
@@ -428,10 +441,10 @@
         var etiqueta = /CUIT|CUIL|CDI|DNI|DOCUMENTO|D\.N\.I/.test(l.u) || /^(?:CUIT|CUIL|CDI|DNI|DOCUMENTO)\b/.test(previa);
         var etiquetaDni = /DNI|DOCUMENTO|D\.N\.I/.test(l.u) || /^(?:DNI|DOCUMENTO)\b/.test(previa);
         if (d.length === 11 && cuitValido(d)) {
-          if (d === EMPRESA.cuit) return;
+          if (d === EMPRESA.cuit || d === EMPRESA_RV.cuit) return;
           candidatos.push({ d: d, l: l, puntos: 3 + (etiqueta ? 1 : 0), validado: true });
         } else if (etiqueta && d.length === 11 && /^(20|23|24|27|30|33|34)/.test(d)) {
-          if (d.slice(0, 10) === EMPRESA.cuit.slice(0, 10)) return;
+          if (d.slice(0, 10) === EMPRESA.cuit.slice(0, 10) || d.slice(0, 10) === EMPRESA_RV.cuit.slice(0, 10)) return;
           candidatos.push({ d: d, l: l, puntos: 2, validado: false });
         } else if (etiquetaDni && (d.length === 7 || d.length === 8)) {
           candidatos.push({ d: d, l: l, puntos: 2, validado: false });
@@ -474,6 +487,21 @@
       }
       if (tok) { nro = tok.replace(/-/g, ''); lineaNro = de; }
     }
+    // Ticket de depósito del Banco Macro (RV): el número es el de "Operación" (~10 dígitos)
+    // y la sucursal son los 3 primeros números del renglón de abajo de "Terminal".
+    var sucursal = '';
+    if (tipo === 'deposito_efectivo' && esMacro) {
+      for (i = 0; i < L.length; i++) {
+        if (!/OPERACI[O0]N/.test(L[i].u)) continue;
+        var mOp = L[i].u.replace(/.*OPERACI[O0]N/, '').match(/\d[\d ]{6,14}\d/);
+        var deOp = L[i];
+        if (!mOp && L[i + 1]) { mOp = L[i + 1].u.match(/\d[\d ]{6,14}\d/); deOp = L[i + 1]; }
+        if (mOp) { nro = mOp[0].replace(/\s/g, ''); lineaNro = deOp; break; }
+      }
+      for (i = 0; i < L.length - 1; i++) {
+        if (/TERMINAL/.test(L[i].u) && L[i + 1].d.length >= 3) { sucursal = L[i + 1].d.slice(0, 3); break; }
+      }
+    }
     dudoso('nro_operacion', lineaNro);
 
     // --- Banco que emitió el comprobante ---
@@ -486,11 +514,15 @@
     if (tipo === 'deposito_efectivo' && /PATAGONIA/.test(todo)) entidad = 'Patagonia';
 
     var esMovil = hayNombre || hayCuit || hayCbu || hayCuenta;
+    // Un depósito por ventanilla del Macro sin Movil Carga a la vista: casi seguro es a RV
+    // (la cuenta de FC es Santander / Patagonia). Se deja el destino vacío y el servidor
+    // lo toma como "probable RV" y avisa que se confirme.
+    var depositoMacro = !esMovil && !esRV && tipo === 'deposito_efectivo' && esMacro;
 
-    // Si no aparece Movil Carga y en la sección "destino" hay un CUIT válido de otro,
-    // se informa como destinatario (la app avisa que no es a Movil Carga).
+    // Si no aparece ninguna de las dos empresas y en la sección "destino" hay un CUIT
+    // válido de otro, se informa como destinatario (la app avisa que no es a ninguna).
     var otroCuit = '', otroNombre = '';
-    if (!esMovil) {
+    if (!esMovil && !esRV && !depositoMacro) {
       var enDestino = candidatos.filter(function (c) { return c.validado && c.l.s === 'destino'; })[0];
       if (enDestino) {
         otroCuit = enDestino.d;
@@ -503,7 +535,7 @@
     }
 
     var ex = {
-      es_comprobante: importe !== null && Boolean(fecha || nro || doc || esMovil),
+      es_comprobante: importe !== null && Boolean(fecha || nro || doc || esMovil || esRV),
       tipo: tipo,
       entidad: entidad,
       fecha: fecha,
@@ -512,12 +544,15 @@
       nombre_origen: nombreOrigen,
       // Si no figura Movil Carga por ningún lado, se informa un destino "otro" para que la
       // app avise que no es a Movil Carga, igual que con Gemini (queda el botón "Agregar igual").
-      nombre_destino: hayNombre ? 'Movil Carga' : (otroNombre || (esMovil ? '' : 'no figura Movil Carga ni su CUIT, CBU o cuenta')),
-      cuit_destino: hayCuit ? EMPRESA.cuit : otroCuit,
-      banco_destino: (hayCbu || (esMovil && /SANTANDER/.test(todo))) ? 'Santander' : (hayCuenta ? 'Patagonia' : ''),
-      cbu_destino: hayCbu ? EMPRESA.cbu : '',
+      nombre_destino: hayNombre ? 'Movil Carga' : esRV ? 'Recargamania' : depositoMacro ? '' :
+        (otroNombre || (esMovil ? '' : 'no figura Movil Carga, Recargamania ni sus CUIT o CBU')),
+      cuit_destino: hayCuit ? EMPRESA.cuit : hayCuitRV ? EMPRESA_RV.cuit : otroCuit,
+      banco_destino: (hayCbu || (esMovil && /SANTANDER/.test(todo))) ? 'Santander' : (hayCuenta ? 'Patagonia' :
+        (esRV || depositoMacro) ? 'Macro' : ''),
+      cbu_destino: hayCbu ? EMPRESA.cbu : hayCbuRV ? EMPRESA_RV.cbu : '',
       cuenta_destino: hayCuenta ? EMPRESA.cuenta : '',
       nro_operacion: nro,
+      sucursal: sucursal,
       dudosos: dudosos
     };
     // "Ticket Pago a Distribuidor" de Full Carga (pago a proveedores): no es un depósito.
