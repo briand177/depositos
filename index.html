@@ -40,6 +40,8 @@
   .acciones { display: flex; gap: 8px; margin-top: 10px; }
   #cargar { flex: 1; padding: 16px; font-size: 17px; }
   #leer { flex: 0 0 auto; padding: 0 18px; font-size: 22px; background: #37474f; }
+  .etiqueta-rv { display: inline-block; margin-left: 6px; padding: 1px 7px; border-radius: 9px;
+    background: #2e7d32; color: #fff; font-size: 12px; font-weight: 600; }
   .atajos { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
   .atajos button { flex: 1 1 auto; background: var(--panel); border: 1px solid var(--borde);
     color: var(--suave); font-size: 14px; padding: 11px 12px; font-weight: 500; }
@@ -125,6 +127,7 @@
   <button data-cmd="CSV FC">CSV FC</button>
   <button data-cmd="LIMPIAR FC">LIMPIAR FC</button>
   <button data-cmd="ELIMINAR FC">Borrar último</button>
+  <button data-cmd="RV PENDIENTES">RV pendientes</button>
   <button data-cmd="AYUDA">Ayuda</button>
 </div>
 
@@ -492,6 +495,16 @@
     guardarBorrador();
   }
 
+  // Saca una línea del recuadro (si está).
+  function quitarLinea(linea) {
+    var lineas = caja.value.split('\n');
+    var i = lineas.map(function (l) { return l.trim(); }).indexOf(linea);
+    if (i === -1) return;
+    lineas.splice(i, 1);
+    caja.value = lineas.join('\n');
+    guardarBorrador();
+  }
+
   // Reemplaza una línea del recuadro por otra (si ya no está, agrega la nueva).
   function reemplazarLinea(vieja, nueva) {
     var lineas = caja.value.split('\n');
@@ -536,8 +549,14 @@
   function mostrarLectura(tarjeta, r, op) {
     op = op || {};
     if (!r.ok) { actualizar(tarjeta, '❌ ' + formatear(r.error), 'mal'); return false; }
+    // Ticket "Pago a Distribuidor" de FC: no es un depósito, no va al recuadro.
+    if (r.empresa === 'PROVEEDORES') {
+      actualizar(tarjeta, '🧾 <b>Pago a proveedores: no va al recuadro</b>' +
+        (op.local ? ' <i>(lectura rápida, sin Gemini)</i>' : '') + htmlAvisos(r.avisos || []), 'aviso');
+      return false;
+    }
     if (r.otraEmpresa) {
-      actualizar(tarjeta, '🚫 <b>No es a Movil Carga: no lo agregué.</b>' +
+      actualizar(tarjeta, '🚫 <b>No es a Movil Carga ni a RV (Recargamania): no lo agregué.</b>' +
         (op.local ? ' <i>(lectura rápida, sin Gemini)</i>' : '') +
         '<div class="linea">Pagado a: ' + escapar(r.destino || '?') + '</div>' +
         '<div class="linea">' + escapar(r.linea) + '</div>', 'mal');
@@ -550,6 +569,8 @@
     var hayAvisos = avisos.some(function (a) { return a.nivel === 'aviso'; });
     var titulo = op.local ? '⚡ <b>Lectura rápida (sin Gemini) — revisá antes de cargar</b>'
       : hayAvisos ? '⚠️ <b>Revisá antes de cargar</b>' : '📄 <b>Leído — revisá y cargá</b>';
+    // Los pagos a RV se anotan y después los informa en la web el script de la PC (informar_rv.py).
+    if (r.empresa === 'RV') titulo += ' <span class="etiqueta-rv">RV · Recargamania</span>';
     actualizar(tarjeta, titulo + '<div class="linea">' + escapar(r.linea) + '</div>' + htmlAvisos(avisos),
       hayAvisos ? 'aviso' : 'ok');
     return true;
@@ -599,9 +620,14 @@
   // Mientras Gemini lee: la línea de la lectura rápida, para revisarla y usarla ya.
   function mostrarPrevia(tarjeta, r, loc, usar) {
     var div;
+    if (r.ok && r.empresa === 'PROVEEDORES') {
+      notaEnTarjeta(tarjeta, '⚡ <b>Lectura rápida</b> (' + seg(loc.ms) + '): 🧾 pago a proveedores, no va al recuadro.' +
+        htmlAvisos(r.avisos || []));
+      return;
+    }
     if (r.ok) {
       var avisos = avisosDe(r, { local: true, ms: loc.ms }).slice(1);
-      if (r.otraEmpresa) avisos.unshift({ nivel: 'aviso', texto: 'No es a Movil Carga (pagado a ' + (r.destino || '?') + ').' });
+      if (r.otraEmpresa) avisos.unshift({ nivel: 'aviso', texto: 'No es a Movil Carga ni a RV (pagado a ' + (r.destino || '?') + ').' });
       div = notaEnTarjeta(tarjeta, '⚡ <b>Lectura rápida</b> (sin Gemini, ' + seg(loc.ms) + '):' +
         '<div class="linea">' + escapar(r.linea) + '</div>' + htmlAvisos(avisos));
     } else {
@@ -621,8 +647,19 @@
     if (!lineaLocal) { mostrarLectura(tarjeta, r); return; }
     if (!r.ok) {
       notaEnTarjeta(tarjeta, 'Gemini no pudo leerlo (' + escapar(r.error) + '): quedó la lectura rápida.', true);
+    } else if (r.empresa === 'PROVEEDORES') {
+      var dp = notaEnTarjeta(tarjeta, '🧾 <b>Gemini dice que es un pago a proveedores:</b> no se informa como depósito.' +
+        htmlAvisos(r.avisos || []));
+      var bp = boton('Sacar la línea del recuadro', function () {
+        quitarLinea(lineaLocal);
+        bp.disabled = true;
+        bp.textContent = 'Sacada del recuadro';
+      });
+      bp.className += ' primario';
+      dp.appendChild(bp);
+      tarjeta.className = 'tarjeta aviso';
     } else if (r.otraEmpresa) {
-      notaEnTarjeta(tarjeta, '🚫 <b>Gemini dice que NO es a Movil Carga</b> (pagado a ' + escapar(r.destino || '?') +
+      notaEnTarjeta(tarjeta, '🚫 <b>Gemini dice que NO es a Movil Carga ni a RV</b> (pagado a ' + escapar(r.destino || '?') +
         '). Revisá la línea que quedó en el recuadro.');
       tarjeta.className = 'tarjeta mal';
     } else if (r.linea === lineaLocal) {

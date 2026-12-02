@@ -6,7 +6,7 @@
 // 3) Guarda una copia de la app para que abra rápido aunque haya mala señal.
 //    Siempre intenta primero la versión de internet, así los cambios llegan solos.
 
-const VERSION = 4;
+const VERSION = 5;
 const CACHE_APP = 'app-v' + VERSION;
 const ARCHIVOS = ['./', './index.html', './lector-local.js', './manifest.webmanifest', './icono-192.png', './icono-512.png'];
 

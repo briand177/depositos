@@ -520,6 +520,17 @@
       nro_operacion: nro,
       dudosos: dudosos
     };
+    // "Ticket Pago a Distribuidor" de Full Carga (pago a proveedores): no es un depósito.
+    if (/PAGO\s*A\s*DISTRIBUIDOR/.test(todo)) {
+      var mCom = todo.match(/COMERCIO:?\s*(\d{3,})/);
+      var mTrn = todo.match(/TRANSACC?ION:?\s*(\d{6,})/);
+      var mDis = todo.match(/DISTRIBUIDOR\s+DESTINO:?\s*(\d+)/);
+      ex.tipo = 'pago_distribuidor';
+      ex.es_comprobante = importe !== null;
+      ex.documento_origen = mCom ? mCom[1] : '';
+      ex.nro_operacion = mTrn ? mTrn[1] : nro;
+      ex.cuenta_destino = mDis ? mDis[1] : '';
+    }
     return ex;
   }
 
